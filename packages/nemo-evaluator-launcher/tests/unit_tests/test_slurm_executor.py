@@ -1488,6 +1488,61 @@ class TestSlurmExecutorDryRun:
         assert "my-registry.com/uv-git:latest" in section
         assert "python:3.12.7-slim" not in section
 
+    def test_generate_auto_export_section_with_cpu_qos(self):
+        cfg = OmegaConf.create(
+            {
+                "execution": {
+                    "account": "test_account",
+                    "partition": "gpu_partition",
+                    "cpu_partition": "cpu",
+                    "cpu_qos": "cpu-normal",
+                    "output_dir": "/tmp/out",
+                    "auto_export": {"destinations": ["mlflow"]},
+                },
+                "export": {},
+            }
+        )
+
+        section = _generate_auto_export_section(
+            cfg=cfg,
+            job_id="abc12345.0",
+            destinations=["mlflow"],
+            env_var_names=[],
+            secrets=SecretsEnvResult(secrets_content=""),
+            remote_task_subdir=Path("/tmp/out/test_task"),
+        )
+
+        # CPU QOS declared in the export sbatch ...
+        assert "#SBATCH --qos cpu-normal" in section
+        # ... and forced on the sbatch command line so it wins over any QOS
+        # inherited from the surrounding eval job (which can carry a min-GRES).
+        assert "sbatch --qos cpu-normal " in section
+        assert "#SBATCH --partition cpu" in section
+
+    def test_generate_auto_export_section_without_cpu_qos_omits_qos(self):
+        cfg = OmegaConf.create(
+            {
+                "execution": {
+                    "account": "test_account",
+                    "partition": "gpu_partition",
+                    "output_dir": "/tmp/out",
+                    "auto_export": {"destinations": ["mlflow"]},
+                },
+                "export": {},
+            }
+        )
+
+        section = _generate_auto_export_section(
+            cfg=cfg,
+            job_id="abc12345.0",
+            destinations=["mlflow"],
+            env_var_names=[],
+            secrets=SecretsEnvResult(secrets_content=""),
+            remote_task_subdir=Path("/tmp/out/test_task"),
+        )
+
+        assert "--qos" not in section
+
     def test_sbatch_script_exits_nonzero_on_interrupted_marker(
         self, sample_config, mock_tasks_mapping, tmpdir
     ):

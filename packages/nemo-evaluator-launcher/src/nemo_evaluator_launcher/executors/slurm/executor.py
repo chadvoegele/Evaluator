@@ -1199,6 +1199,12 @@ def _generate_auto_export_section(
 
     cpu_partition = cfg.execution.get("cpu_partition")
     export_partition = cpu_partition or cfg.execution.partition
+    # The export job is CPU-only (--gpus 0). When auto-export is enabled the
+    # export sbatch is submitted from *inside* the running eval job, so without an
+    # explicit QOS it resolves to the eval job's QOS (e.g. a GPU QOS that enforces
+    # a min-GRES) and is rejected with QOSMinGRES. Set execution.cpu_qos to a
+    # GRES-free CPU QOS (e.g. "cpu-normal") to submit the export job under it.
+    cpu_qos = cfg.execution.get("cpu_qos")
     output_dir = cfg.execution.output_dir
     invocation_dir = remote_task_subdir.parent
 
@@ -1210,6 +1216,8 @@ def _generate_auto_export_section(
     export_sbatch += "#SBATCH --time=00:30:00\n"
     export_sbatch += f"#SBATCH --account {cfg.execution.account}\n"
     export_sbatch += f"#SBATCH --partition {export_partition}\n"
+    if cpu_qos:
+        export_sbatch += f"#SBATCH --qos {cpu_qos}\n"
     export_sbatch += "#SBATCH --no-requeue\n"
     export_sbatch += (
         f"#SBATCH --output {remote_task_subdir / 'logs' / 'export-%A.log'}\n"
@@ -1249,7 +1257,12 @@ def _generate_auto_export_section(
     s += f"    cat > {export_script_path} << 'EXPORT_EOF'\n"
     s += export_sbatch
     s += "EXPORT_EOF\n"
-    s += f'    _export_out=$(sbatch "{export_script_path}" 2>&1)\n'
+    # Pass --qos on the sbatch command line too: command-line options take
+    # precedence over both #SBATCH directives and any SLURM_*/SBATCH_* values
+    # inherited from the surrounding eval job, guaranteeing the export job lands
+    # on the CPU QOS instead of inheriting the eval job's (min-GRES) QOS.
+    qos_arg = f"--qos {shlex.quote(str(cpu_qos))} " if cpu_qos else ""
+    s += f'    _export_out=$(sbatch {qos_arg}"{export_script_path}" 2>&1)\n'
     s += "    _export_id=$(echo \"$_export_out\" | grep -oE '[0-9]+')\n"
     s += '    if [ -n "$_export_id" ]; then\n'
     s += '        echo "Export job submitted: $_export_id"\n'
