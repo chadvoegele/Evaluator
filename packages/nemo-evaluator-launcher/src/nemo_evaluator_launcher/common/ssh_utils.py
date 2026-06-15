@@ -120,7 +120,9 @@ def run_remote_command(
 
 
 @contextmanager
-def master_connection(username: str, hostname: str) -> Generator[str, None, None]:
+def master_connection(
+    username: str, hostname: str
+) -> Generator[str | None, None, None]:
     """Context manager that opens a persistent SSH master connection and closes it on exit.
 
     Args:
@@ -128,11 +130,21 @@ def master_connection(username: str, hostname: str) -> Generator[str, None, None
         hostname: SSH hostname.
 
     Yields:
-        Path to the Unix socket file for connection multiplexing.
+        Path to the Unix socket file for connection multiplexing, or None to use SSH config.
 
     Raises:
         RuntimeError: If the connection cannot be opened.
     """
+    # Try to reuse an existing ControlMaster socket from SSH config first.
+    check_cmd = ["ssh", "-O", "check", f"{username}@{hostname}"]
+    check_result = subprocess.run(
+        args=check_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    if check_result.returncode == 0:
+        logger.info("Reusing existing SSH ControlMaster connection", hostname=hostname)
+        yield None
+        return
+
     with tempfile.TemporaryDirectory() as tmpdir:
         socket = str(Path(tmpdir) / "socket")
         socket_or_none = open_master_connection(

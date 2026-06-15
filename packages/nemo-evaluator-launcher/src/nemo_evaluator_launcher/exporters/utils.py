@@ -261,7 +261,9 @@ CONNECTIONS_DIR = Path.home() / ".nemo-evaluator" / "connections"
 UNIX_SOCKET_MAX_PATH_LEN = 100  # conservative limit to avoid "socket path too long" errors on Linux (108 chars max, but we need to leave room for the and .sock suffix)
 
 
-def ssh_setup_masters(remotes: List[Tuple[str, str]]) -> Dict[Tuple[str, str], str]:
+def ssh_setup_masters(
+    remotes: List[Tuple[str, str]],
+) -> Dict[Tuple[str, str], str | None]:
     """Start SSH master connections for remote jobs, returns control_paths.
     Args:
         remotes: List of tuples containing username and hostname
@@ -272,8 +274,20 @@ def ssh_setup_masters(remotes: List[Tuple[str, str]]) -> Dict[Tuple[str, str], s
         return {}
 
     CONNECTIONS_DIR.mkdir(parents=True, exist_ok=True)
-    control_paths: Dict[Tuple[str, str], str] = {}
+    control_paths: Dict[Tuple[str, str], str | None] = {}
     for username, hostname in remotes:
+        # Try to reuse an existing ControlMaster socket from SSH config first.
+        check_cmd = ["ssh", "-O", "check", f"{username}@{hostname}"]
+        check_result = subprocess.run(
+            args=check_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+        if check_result.returncode == 0:
+            logger.info(
+                "Reusing existing SSH ControlMaster connection", hostname=hostname
+            )
+            control_paths[(username, hostname)] = None
+            continue
+
         m = hashlib.md5()
         m.update(f"{username}@{hostname}".encode("utf-8"))
         socket_length = (
@@ -296,9 +310,12 @@ def ssh_setup_masters(remotes: List[Tuple[str, str]]) -> Dict[Tuple[str, str], s
     return control_paths
 
 
-def ssh_cleanup_masters(control_paths: Dict[Tuple[str, str], str]) -> None:
+def ssh_cleanup_masters(control_paths: Dict[Tuple[str, str], str | None]) -> None:
     """Clean up SSH master connections from control_paths."""
     for (username, hostname), socket_path in (control_paths or {}).items():
+        if socket_path is None:
+            continue
+
         try:
             close_master_connection(
                 username=username, hostname=hostname, socket=socket_path
@@ -322,7 +339,7 @@ def ssh_download_artifacts(
     copy_logs: bool = False,
     copy_artifacts: bool = True,
     only_required: bool = True,
-    control_paths: Dict[Tuple[str, str], str] | None = None,
+    control_paths: Dict[Tuple[str, str], str | None] | None = None,
 ) -> List[str]:
     """Download artifacts/logs via SSH with optional connection reuse."""
     if not copy_artifacts and not copy_logs:
